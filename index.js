@@ -5,12 +5,12 @@
 // ========= 运行参数（可用环境变量覆盖） =========
 
 
-const UUID = process.env.UUID || "38999dac-1fae-42fc-bc5e-338365637a8a";                                                  // 自定义 UUID（推荐填写，留空则自动生成并写入本地缓存）
+const UUID = process.env.UUID || "";                                                  // 建议通过 Hostless 环境变量 UUID 固定节点身份；未设置时自动生成并写入本地缓存
 
 // 兼容旧环境变量名 ARGO_*，同时支持更中性的新名称
 const RELAY_PORT = process.env.RELAY_PORT || process.env.ARGO_PORT || "8001";          // 本地回源端口（仅 127.0.0.1）
 const RELAY_HOST = process.env.RELAY_HOST || process.env.ARGO_DOMAIN || "nd.unlock.de5.net";            // 对外域名
-const RELAY_TOKEN = process.env.RELAY_TOKEN || process.env.ARGO_AUTH || "eyJhIjoiM2Q1MzFmZGRiM2I2Y2Y5YTdhMzZjNjM2MDA2NDY5ZGQiLCJ0IjoiMDA5MTIyMTYtMTNjNC00NWFkLWJlNDUtNzBmMDIwZjhmMmFiIiwicyI6Ik5tVTJZek13WVdVdFltRXhPUzAwTlRRMUxXRTNaall0TTJNMFlXUXdNelV3TURNeiJ9";            // 隧道 Token
+const RELAY_TOKEN = process.env.RELAY_TOKEN || process.env.ARGO_AUTH || "";            // 必须通过 Hostless 环境变量设置
 const RELAY_PROTO = process.env.RELAY_PROTO || process.env.ARGO_PROTOCOL || "quic";    // http2 或 quic
 const RELAY_CONN = process.env.RELAY_CONN || process.env.ARGO_CONNECTIONS || "1";      // 连接数（http2 建议 ≤4，quic 建议 1）
 
@@ -128,6 +128,51 @@ let coreProc = null;
 let edgeProc = null;
 let isExiting = false;
 
+// Hostless HTTP liveness/readiness 状态
+let coreStarted = false;
+let edgeConnected = false;
+let healthServer = null;
+
+function startHealthServer() {
+  const rawPort = process.env.PORT;
+  const port = Number.parseInt(rawPort, 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("Hostless 未提供有效的 PORT 环境变量");
+  }
+
+  healthServer = http.createServer((req, res) => {
+    const pathname = (req.url || "/").split("?")[0];
+
+    // 根路径作为简单存活探测，始终返回 HTTP 200
+    if (pathname === "/" || pathname === "/live") {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      return res.end("OK");
+    }
+
+    if (pathname === "/health") {
+      const ready = coreStarted && edgeConnected && !isExiting;
+      const payload = JSON.stringify({
+        status: ready ? "ok" : "starting",
+        xray: coreStarted ? "running" : "starting",
+        cloudflared: edgeConnected ? "connected" : "connecting"
+      });
+      res.writeHead(ready ? 200 : 503, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store"
+      });
+      return res.end(payload);
+    }
+
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end("Not Found");
+  });
+
+  healthServer.on("error", (err) => log(`[ERR] HTTP 健康检查服务错误: ${err.message}`));
+  healthServer.listen(port, "0.0.0.0", () => {
+    log(`[INFO] Hostless HTTP 服务已监听 0.0.0.0:${port}`);
+  });
+}
+
 function downloadFile(urlStr, targetPath) {
   return new Promise((resolve, reject) => {
     const client = urlStr.startsWith("https") ? https : http;
@@ -200,7 +245,19 @@ except Exception as e:
       detached: true
     });
 
+    coreProc.once("spawn", () => {
+      coreStarted = true;
+      log("[INFO] Xray 核心进程已启动");
+    });
+
+    coreProc.on("error", (err) => {
+      coreStarted = false;
+      log(`[ERR] Xray 进程启动错误: ${err.message}，稍后重试...`);
+      if (!isExiting) setTimeout(() => startCore().catch(e => log(`[ERR] ${e.message}`)), 5000);
+    });
+
     coreProc.on("exit", (code) => {
+      coreStarted = false;
       if (isExiting) return;
       log(`[WARN] 核心进程退出 (${code})，稍后重试...`);
       setTimeout(() => { startCore().catch(e => log(`[ERR] ${e.message}`)); }, 3000);
@@ -227,6 +284,15 @@ async function startEdge(edgeArgs) {
       env: Object.assign({}, GO_BASE_ENV, { GOMEMLIMIT: edgeMemLimit }),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true
+    });
+
+    edgeConnected = false;
+    edgeProc.once("spawn", () => log("[INFO] Cloudflared 进程已启动，等待隧道连接"));
+
+    edgeProc.on("error", (err) => {
+      edgeConnected = false;
+      log(`[ERR] Cloudflared 进程启动错误: ${err.message}，稍后重试...`);
+      if (!isExiting) setTimeout(() => startEdge(edgeArgs), 5000);
     });
 
     const activeConnectionsMap = new Map();
@@ -262,6 +328,7 @@ async function startEdge(edgeArgs) {
 
         if (!activeConnectionsMap.has(connId)) {
           activeConnectionsMap.set(connId, rawCode);
+          edgeConnected = true;
           log(`[INFO] 边缘已就绪：${rawCode}（${country}）`);
         }
       }
@@ -271,6 +338,7 @@ async function startEdge(edgeArgs) {
     setTimeout(detachStream, 60000);
 
     edgeProc.on("exit", (code, signal) => {
+      edgeConnected = false;
       if (isExiting) return;
       log(`[WARN] 边缘进程退出 (${code}/${signal})，稍后重连...`);
       setTimeout(() => startEdge(edgeArgs), 3000);
@@ -288,20 +356,19 @@ async function main() {
   const portTrim = String(RELAY_PORT).trim();
 
   const ready = Boolean(
-    portTrim !== "" && portTrim !== "0" &&
+    portTrim !== "" && Number(portTrim) > 0 && Number(portTrim) <= 65535 &&
     hostTrim.length > 0 &&
     tokenTrim.length > 30
   );
 
   if (!ready) {
-    log("[EXIT] 缺少必要参数（RELAY_HOST / RELAY_TOKEN，或兼容的 ARGO_DOMAIN / ARGO_AUTH）。");
+    log("[EXIT] 参数缺失或无效：请在 Hostless 环境变量中设置 RELAY_HOST 和 RELAY_TOKEN（或 ARGO_DOMAIN / ARGO_AUTH），并确认 RELAY_PORT 有效。");
     process.exit(0);
   }
 
-  // 清理可能残留的旧进程
-  try {
-    execSync("pkill -9 -f sing-box || pkill -9 -f xray || pkill -9 -f cloudflared || true", { stdio: "ignore" });
-  } catch (e) {}
+  // Hostless 要求 App 在分配的 PORT 上绑定 0.0.0.0。
+  // 健康检查服务与 Xray 本地回源端口相互独立。
+  startHealthServer();
 
   let globalLinks = [];
 
@@ -362,9 +429,12 @@ async function main() {
 
   const cleanup = () => {
     isExiting = true;
-    try { if (coreProc) coreProc.kill("SIGKILL"); } catch (e) {}
-    try { if (edgeProc) edgeProc.kill("SIGKILL"); } catch (e) {}
-    process.exit(0);
+    coreStarted = false;
+    edgeConnected = false;
+    try { if (healthServer) healthServer.close(); } catch (e) {}
+    try { if (coreProc) coreProc.kill("SIGTERM"); } catch (e) {}
+    try { if (edgeProc) edgeProc.kill("SIGTERM"); } catch (e) {}
+    setTimeout(() => process.exit(0), 250);
   };
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);

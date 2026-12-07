@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 cd "$(dirname "$0")"
 
@@ -9,7 +10,12 @@ if [ ! -d "node_modules" ] && [ -f "package.json" ]; then
     npm install --production --no-audit --no-fund
 fi
 
-mkdir -p .tmp
+export FILE_PATH="${FILE_PATH:-.tmp}"
+export URL_FILE_PATH="${URL_FILE_PATH:-sub.txt}"
+
+mkdir -p "$FILE_PATH"
+URL_DIR="$(dirname "$URL_FILE_PATH")"
+mkdir -p "$URL_DIR"
 
 export MALLOC_ARENA_MAX=2
 export UV_THREADPOOL_SIZE=2
@@ -17,9 +23,9 @@ export NODE_NO_WARNINGS=1
 
 MEM_BYTES=0
 if [ -f "/sys/fs/cgroup/memory.max" ]; then
-    MEM_BYTES=$(cat /sys/fs/cgroup/memory.max 2>/dev/null)
+    MEM_BYTES=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo 0)
 elif [ -f "/sys/fs/cgroup/memory/memory.limit_in_bytes" ]; then
-    MEM_BYTES=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null)
+    MEM_BYTES=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo 0)
 fi
 
 if [ -z "$MEM_BYTES" ] || [ "$MEM_BYTES" = "max" ] || [ "$MEM_BYTES" -gt 9223372036854771712 ] 2>/dev/null; then
@@ -52,26 +58,8 @@ else
     NODE_FLAGS=""
 fi
 
-echo "[INFO] 检测到系统/容器内存: ${TOTAL_RAM_MB}MB | Node.js 堆上限设为: ${NODE_MEM}MB"
-echo "[INFO] 启动 Argo + TUIC 主程序 (index.js)..."
+echo "[INFO] 检测到容器内存: ${TOTAL_RAM_MB}MB | Node.js 堆上限: ${NODE_MEM}MB"
+echo "[INFO] 启动 Hostless HTTP 健康检查 + Argo/Xray 主程序..."
 
-NODE_CMD="node --max-old-space-size=${NODE_MEM} ${NODE_FLAGS} index.js"
-
-while true; do
-    $NODE_CMD
-    
-    EXIT_CODE=$?
-    
-    if [ $EXIT_CODE -eq 0 ]; then
-        echo "[INFO] 主程序已正常退出。"
-        break
-    fi
-    
-    if [ $EXIT_CODE -eq 130 ] || [ $EXIT_CODE -eq 143 ]; then
-        echo "[INFO] 收到系统终止信号，停止保活。"
-        break
-    fi
-    
-    echo "[警告] index.js 意外异常退出 (错误码: $EXIT_CODE)，5 秒后尝试自动重启..."
-    sleep 5
-done
+# 使用 exec 让 Node.js 成为容器主进程，确保 SIGTERM 能直接交给清理逻辑。
+exec node --max-old-space-size="${NODE_MEM}" ${NODE_FLAGS} index.js
