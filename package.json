@@ -1,0 +1,11 @@
+{
+  "name": "app-service",
+  "version": "1.0.0",
+  "description": "Node service bootstrap",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {}
+}
