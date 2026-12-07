@@ -5,9 +5,11 @@ cd "$(dirname "$0")"
 
 chmod +x ./index.js 2>/dev/null || true
 
-if [ ! -d "node_modules" ] && [ -f "package.json" ]; then
-    echo "[INFO] 正在安装 Node.js 依赖..."
-    npm install --production --no-audit --no-fund
+if [ -f "package.json" ]; then
+    if ! node -e "require.resolve('adm-zip')" >/dev/null 2>&1; then
+        echo "[INFO] 正在安装 Node.js 运行依赖..."
+        npm install --omit=dev --no-audit --no-fund
+    fi
 fi
 
 export FILE_PATH="${FILE_PATH:-.tmp}"

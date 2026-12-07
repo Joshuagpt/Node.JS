@@ -30,7 +30,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const readline = require("readline");
-const { spawn, execSync } = require("child_process");
+const { spawn } = require("child_process");
+const AdmZip = require("adm-zip");
 
 const log = (msg) => process.stdout.write(msg + "\n");
 
@@ -200,32 +201,13 @@ async function startCore() {
       log("[INFO] 准备运行组件...");
       const tempZip = path.join(FILE_PATH, "pkg.zip");
       await downloadFile(coreZipUrl, tempZip);
-      const extractScriptPath = path.join(FILE_PATH, "extract.py");
-      const pyCode = `
-import zipfile, sys
-try:
-    with zipfile.ZipFile(sys.argv[1], 'r') as z:
-        z.extract('xray', sys.argv[2])
-    print("SUCCESS")
-except Exception as e:
-    print(f"ERROR: {e}", file=sys.stderr)
-    sys.exit(1)
-`;
-      fs.writeFileSync(extractScriptPath, pyCode, "utf-8");
-
-      let extracted = false;
-      for (const py of ["python3", "python"]) {
-        try {
-          execSync(`${py} "${extractScriptPath}" "${tempZip}" "${FILE_PATH}"`, { stdio: "ignore" });
-          extracted = true;
-          break;
-        } catch (e) {}
+      // 使用纯 JavaScript ZIP 解压库，不再依赖容器内预装 Python。
+      const archive = new AdmZip(tempZip);
+      const xrayEntry = archive.getEntry("xray");
+      if (!xrayEntry) {
+        throw new Error("Xray 压缩包中未找到 xray 可执行文件");
       }
-      try { fs.unlinkSync(extractScriptPath); } catch (e) {}
-
-      if (!extracted) {
-        throw new Error("缺少解压环境（python3/python），无法继续");
-      }
+      archive.extractEntryTo(xrayEntry, FILE_PATH, false, true);
 
       const extractedPath = path.join(FILE_PATH, "xray");
       if (fs.existsSync(extractedPath)) {
