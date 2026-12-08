@@ -12,7 +12,7 @@ const RELAY_PORT = process.env.RELAY_PORT || process.env.ARGO_PORT || "8001";   
 const RELAY_HOST = process.env.RELAY_HOST || process.env.ARGO_DOMAIN || "nd.unlock.de5.net";            // 对外域名
 const RELAY_TOKEN = process.env.RELAY_TOKEN || process.env.ARGO_AUTH || "";            // 必须通过 Hostless 环境变量设置
 const RELAY_PROTO = process.env.RELAY_PROTO || process.env.ARGO_PROTOCOL || "quic";    // http2 或 quic
-const RELAY_CONN = process.env.RELAY_CONN || process.env.ARGO_CONNECTIONS || "1";      // 连接数（http2 建议 ≤4，quic 建议 1）
+const RELAY_CONN = process.env.RELAY_CONN || process.env.ARGO_CONNECTIONS || "2";      // 连接数（http2 建议 ≤4，quic 建议 1）
 
 const EDGE_HOST = process.env.EDGE_HOST || process.env.CFIP || "saas.sin.fan";   // 客户端优选地址
 const EDGE_PORT = process.env.EDGE_PORT || process.env.CFPORT || 443;
