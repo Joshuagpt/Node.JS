@@ -20,8 +20,9 @@ const EDGE_PORT = process.env.EDGE_PORT || process.env.CFPORT || 443;
 
 // ============================ 参数结束 ===============================
 
-const FILE_PATH = process.env.FILE_PATH || ".tmp";
-const URL_FILE_PATH = process.env.URL_FILE_PATH || "sub.txt";
+// Compute 的 Service 自身目录只读，可写目录是 /tmp，因此默认写到 /tmp 下。
+const FILE_PATH = process.env.FILE_PATH || "/tmp/app-data";
+const URL_FILE_PATH = process.env.URL_FILE_PATH || "/tmp/app-data/sub.txt";
 
 const http = require("http");
 const https = require("https");
@@ -343,14 +344,29 @@ async function main() {
     tokenTrim.length > 30
   );
 
-  if (!ready) {
-    log("[EXIT] 参数缺失或无效：请在 Hostless 环境变量中设置 RELAY_HOST 和 RELAY_TOKEN（或 ARGO_DOMAIN / ARGO_AUTH），并确认 RELAY_PORT 有效。");
-    process.exit(0);
-  }
-
   // Hostless 要求 App 在分配的 PORT 上绑定 0.0.0.0。
   // 健康检查服务与 Xray 本地回源端口相互独立。
+  // 先启动健康检查服务并保持进程存活：即使中继参数缺失，
+  // Service 也要监听 PORT（/ 返回 200 存活，/health 报告 starting）。
   startHealthServer();
+
+  const cleanup = () => {
+    isExiting = true;
+    coreStarted = false;
+    edgeConnected = false;
+    try { if (healthServer) healthServer.close(); } catch (e) {}
+    try { if (coreProc) coreProc.kill("SIGTERM"); } catch (e) {}
+    try { if (edgeProc) edgeProc.kill("SIGTERM"); } catch (e) {}
+    setTimeout(() => process.exit(0), 250);
+  };
+  process.on("SIGINT", cleanup);
+  process.on("SIGTERM", cleanup);
+
+  if (!ready) {
+    log("[WARN] 参数缺失或无效：请通过环境变量设置 RELAY_HOST 和 RELAY_TOKEN（或 ARGO_DOMAIN / ARGO_AUTH），并确认 RELAY_PORT 有效。中继组件未启动，健康检查服务保持运行，设置后重启即生效。");
+    process.stdin.resume();
+    return;
+  }
 
   let globalLinks = [];
 
@@ -409,17 +425,6 @@ async function main() {
     } catch (e) {}
   }
 
-  const cleanup = () => {
-    isExiting = true;
-    coreStarted = false;
-    edgeConnected = false;
-    try { if (healthServer) healthServer.close(); } catch (e) {}
-    try { if (coreProc) coreProc.kill("SIGTERM"); } catch (e) {}
-    try { if (edgeProc) edgeProc.kill("SIGTERM"); } catch (e) {}
-    setTimeout(() => process.exit(0), 250);
-  };
-  process.on("SIGINT", cleanup);
-  process.on("SIGTERM", cleanup);
   process.stdin.resume();
 }
 
